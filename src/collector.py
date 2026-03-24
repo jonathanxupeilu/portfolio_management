@@ -18,9 +18,89 @@ except ImportError:
     ta = None
 
 
-# API 配置
-EASTMONEY_API_KEY = os.getenv("EASTMONEY_API_KEY", "")
-LIXINGER_TOKEN = os.getenv("LIXINGER_TOKEN", "561d1b34-011f-4823-a419-f27cc7307b1b")
+# 汇率缓存
+_EXCHANGE_RATE_CACHE = {"hkd_cny": None, "updated_at": None}
+_EXCHANGE_RATE_CACHE_TTL = 3600  # 缓存1小时
+
+
+def get_hkd_cny_rate() -> float:
+    """
+    获取港币兑人民币汇率
+
+    使用Yahoo Finance获取实时汇率
+    缓存1小时，避免频繁请求
+    """
+    global _EXCHANGE_RATE_CACHE
+
+    now = datetime.now().timestamp()
+    cached = _EXCHANGE_RATE_CACHE["hkd_cny"]
+    updated_at = _EXCHANGE_RATE_CACHE["updated_at"]
+
+    # 检查缓存是否有效
+    if cached is not None and updated_at is not None:
+        if now - updated_at < _EXCHANGE_RATE_CACHE_TTL:
+            return cached
+
+    try:
+        # 使用Yahoo Finance获取汇率
+        ticker = yf.Ticker("HKDCNY=X")
+        rate = ticker.history(period="1d")
+
+        if not rate.empty:
+            hkd_cny = float(rate["Close"].iloc[-1])
+            _EXCHANGE_RATE_CACHE["hkd_cny"] = hkd_cny
+            _EXCHANGE_RATE_CACHE["updated_at"] = now
+            print(f"获取港币汇率: 1 HKD = {hkd_cny:.4f} CNY")
+            return hkd_cny
+    except Exception as e:
+        print(f"获取汇率失败，使用默认值: {e}")
+
+    # 默认汇率
+    default_rate = 0.92
+    _EXCHANGE_RATE_CACHE["hkd_cny"] = default_rate
+    _EXCHANGE_RATE_CACHE["updated_at"] = now
+    return default_rate
+
+
+# API 配置 - 优先从配置文件读取
+try:
+    from config import LIXINGER_TOKEN, EASTMONEY_API_KEY
+except ImportError:
+    LIXINGER_TOKEN = os.getenv("LIXINGER_TOKEN", "")
+    EASTMONEY_API_KEY = os.getenv("EASTMONEY_API_KEY", "")
+
+
+def _fetch_stock_name(code: str) -> str:
+    """获取股票名称（兼容不同导入方式）"""
+    try:
+        from .stock_names import get_stock_name as _gn
+    except ImportError:
+        from stock_names import get_stock_name as _gn
+
+    # 首先尝试原始代码
+    name = _gn(code)
+    if name:
+        return name
+
+    # 如果是港股代码（4位或5位数字），尝试转换后查找
+    if code.isdigit():
+        if len(code) == 4:
+            # 尝试5位
+            name = _gn('0' + code)
+        elif len(code) == 5:
+            # 尝试4位
+            name = _gn(code[1:])
+
+    return name or ""
+
+
+def _fetch_stock_names_dict() -> Dict:
+    """获取股票名称映射（兼容不同导入方式）"""
+    try:
+        from .stock_names import STOCK_NAMES as _sn
+    except ImportError:
+        from stock_names import STOCK_NAMES as _sn
+    return _sn
 BASE_URL = "https://mkapi2.dfcfs.com/finskillshub/api/claw"
 LIXINGER_URL = "https://open.lixinger.com/api/cn/company/fundamental/non_financial"
 LIXINGER_HK_URL = "https://open.lixinger.com/api/hk/company/fundamental/non_financial"
@@ -183,17 +263,17 @@ class EastMoneyCollector:
                     if api_name:
                         result["name"] = api_name
                     else:
-                        from stock_names import get_stock_name
-                        result["name"] = get_stock_name(stock)
+                        _fetch_stock_name(code)
+                        result["name"] = _fetch_stock_name(stock)
             else:
                 # API 无数据，使用本地映射
-                from stock_names import get_stock_name
-                result["name"] = get_stock_name(stock)
+                _fetch_stock_name(code)
+                result["name"] = _fetch_stock_name(stock)
         except Exception as e:
             print(f"获取股票行情失败 {stock}: {e}")
             # API 失败时使用本地映射
-            from stock_names import get_stock_name
-            result["name"] = get_stock_name(stock)
+            _fetch_stock_name(code)
+            result["name"] = _fetch_stock_name(stock)
 
         return result
     
@@ -312,9 +392,9 @@ class EastMoneyCollector:
 
         # 如果API搜索失败，尝试本地映射表模糊匹配
         if not results:
-            from stock_names import STOCK_NAMES
+            _fetch_stock_names_dict()
             keyword_lower = keyword.lower()
-            for code, name in STOCK_NAMES.items():
+            for code, name in _fetch_stock_names_dict().items():
                 if keyword_lower in name.lower():
                     results.append({"code": code, "name": name})
 
@@ -560,8 +640,8 @@ class LixingerCollector:
         # 首先验证token是否有效
         if not self._validate_token():
             print(f"理杏仁token无效或无数据权限，跳过 {stock_code}")
-            from stock_names import get_stock_name
-            result["name"] = get_stock_name(code)
+            _fetch_stock_name(code)
+            result["name"] = _fetch_stock_name(code)
             return result
 
         try:
@@ -594,20 +674,25 @@ class LixingerCollector:
                 result["market_cap"] = stock_data.get("mc")
 
             # 获取股票名称（从本地映射）
-            from stock_names import get_stock_name
-            result["name"] = get_stock_name(code)
+            _fetch_stock_name(code)
+            result["name"] = _fetch_stock_name(code)
 
         except Exception as e:
             print(f"获取理杏仁数据失败 {stock_code}: {e}")
-            from stock_names import get_stock_name
-            result["name"] = get_stock_name(code)
+            _fetch_stock_name(code)
+            result["name"] = _fetch_stock_name(code)
 
         return result
 
     def _get_hk_quote(self, stock_code: str) -> Dict:
         """获取港股行情（使用理杏仁港股API）"""
-        # 清理代码
-        code = stock_code.replace('.HK', '').strip()
+        # 清理代码，保存原始代码用于名称查询
+        original_code = stock_code.replace('.HK', '').strip()
+        code = original_code
+
+        # 关键修复：港股代码需要5位数字（如00883而不是0883）
+        if len(code) == 4 and code.isdigit():
+            code = '0' + code
 
         result = {
             "code": stock_code,
@@ -624,8 +709,8 @@ class LixingerCollector:
         }
 
         try:
-            # 使用最近交易日
-            trading_date = self._get_latest_trading_date()
+            # 使用最近有数据的交易日
+            trading_date = self._get_previous_trading_date("2026-03-23", 0)
             payload = {
                 "date": trading_date,
                 "stockCodes": [code],
@@ -648,21 +733,21 @@ class LixingerCollector:
                     result["dividend_yield"] = (stock_data.get("dyr") or 0) * 100   # 转换为百分比
                     result["market_cap"] = stock_data.get("mc")
 
-                    # 获取股票名称
-                    from stock_names import get_stock_name
-                    result["name"] = get_stock_name(code)
+                    # 获取股票名称：优先使用原始代码（4位）
+                    name = _fetch_stock_name(original_code)
+                    if not name:
+                        # 如果没有，尝试5位代码
+                        name = _fetch_stock_name(code)
+                    result["name"] = name
                 else:
-                    print(f"理杏仁港股API返回错误: {data.get('message')}")
-                    from stock_names import get_stock_name
-                    result["name"] = get_stock_name(code)
+                    # 获取股票名称
+                    result["name"] = _fetch_stock_name(original_code) or _fetch_stock_name(code)
             else:
-                from stock_names import get_stock_name
-                result["name"] = get_stock_name(code)
+                result["name"] = _fetch_stock_name(original_code) or _fetch_stock_name(code)
 
         except Exception as e:
             print(f"获取理杏仁港股数据失败 {stock_code}: {e}")
-            from stock_names import get_stock_name
-            result["name"] = get_stock_name(code)
+            result["name"] = _fetch_stock_name(original_code) or _fetch_stock_name(code)
 
         return result
 

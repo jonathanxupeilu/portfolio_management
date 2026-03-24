@@ -18,6 +18,20 @@ import database as db
 from collector import get_collector, EastMoneyCollector, LixingerCollector
 
 
+def is_hk_stock(code: str) -> bool:
+    """判断是否为港股"""
+    code_clean = code.replace('.HK', '').strip()
+    # 港股：4位或5位数字（以0开头如00883, 0700）
+    return code_clean.isdigit() and len(code_clean) in [4, 5] and code_clean.startswith('0')
+
+
+def get_currency_for_code(code: str) -> str:
+    """根据股票代码获取货币类型"""
+    if is_hk_stock(code):
+        return "HKD"
+    return "CNY"
+
+
 def search_stock_name(code: str) -> str:
     """通过网络搜索获取股票名称"""
     import re
@@ -94,32 +108,37 @@ st.markdown("""
 
 def init_session_state():
     """初始化会话状态"""
+    # 初始化页面导航状态
+    if "nav_page" not in st.session_state:
+        st.session_state.nav_page = "📋 持仓明细"  # 默认显示持仓明细页面
+
     if "collector" not in st.session_state:
-        # 优先级: Lixinger > Yahoo Finance > EastMoney (EastMoney在当前环境不可用)
-        from collector import LixingerCollector, YahooFinanceCollector, EastMoneyCollector
+        # 优先级: Lixinger > EastMoney > Yahoo Finance
+        # EastMoney优先于Yahoo因为EastMoney有PE/PB等基本面数据
+        from collector import LixingerCollector, EastMoneyCollector, YahooFinanceCollector
         import os
 
-        # 测试Lixinger
+        # 测试Lixinger (首选)
         lixinger_collector = LixingerCollector()
         if lixinger_collector._validate_token():
             st.session_state.collector = lixinger_collector
             print("[OK] Using Lixinger API")
             return
 
-        # 测试Yahoo Finance (备用1)
-        yahoo_collector = YahooFinanceCollector()
-        test_quote = yahoo_collector.get_quote("000333")
-        if test_quote.get("current_price", 0) > 0:
-            st.session_state.collector = yahoo_collector
-            print("[OK] Using Yahoo Finance (Lixinger unavailable)")
-            return
-
-        # 测试EastMoney (备用2 - 在当前环境可能不可用)
+        # 测试EastMoney (备用1 - 有PE/PB数据)
         eastmoney_collector = EastMoneyCollector()
         test_quote = eastmoney_collector.get_stock_quote("000333")
         if test_quote.get("current_price", 0) > 0:
             st.session_state.collector = eastmoney_collector
             print("[OK] Using EastMoney API")
+            return
+
+        # 测试Yahoo Finance (备用2 - 无PE/PB数据)
+        yahoo_collector = YahooFinanceCollector()
+        test_quote = yahoo_collector.get_quote("000333")
+        if test_quote.get("current_price", 0) > 0:
+            st.session_state.collector = yahoo_collector
+            print("[OK] Using Yahoo Finance (fallback)")
             return
 
         # 如果都不可用，使用EastMoney（让用户看到错误信息）
@@ -182,50 +201,53 @@ def render_sidebar():
         else:
             # 处理股票代码和名称
             actual_code = code.strip() if code else ""
-            actual_name = name.strip() if name else ""
+            actual_name = name.strip() if name.strip() else ""
 
-            # 如果填了代码，尝试获取名称
+            # ====== 智能股票识别逻辑 ======
+            # 核心原则：只要有代码，就能添加（不强制要求名称）
+
             if actual_code and not actual_name:
+                # 有代码没有名称，尝试从本地映射获取名称
                 from stock_names import get_stock_name
                 actual_name = get_stock_name(actual_code)
+                # 如果本地也没有，从API获取
+                if not actual_name:
+                    try:
+                        quote = st.session_state.collector.get_stock_quote(actual_code)
+                        actual_name = quote.get("name", "")
+                    except:
+                        pass
+                # 即使名称为空，只要有代码就可以继续
 
-            # 如果只填了名称，尝试查找代码
             if not actual_code and actual_name:
+                # 有名称没有代码，尝试本地映射
                 from stock_names import get_stock_code
                 actual_code = get_stock_code(actual_name)
-                if actual_code:
-                    from stock_names import get_stock_name
-                    actual_name = get_stock_name(actual_code) or actual_name
-                else:
-                    # 本地找不到，尝试通过API搜索
-                    # 先尝试一些常见的代码模式
-                    import re
-                    # 如果名称包含"银行"，尝试601XXX系列
-                    # 如果名称包含"地产"，尝试000002类似模式
-                    # 简化处理：尝试通过API获取（如果支持按名称查询）
+                if not actual_code:
+                    # 本地映射没有，尝试API搜索
                     try:
-                        # 尝试通过东方财富API搜索
                         from collector import EastMoneyCollector
                         search_results = EastMoneyCollector().search_stock(actual_name)
                         if search_results and len(search_results) > 0:
                             actual_code = search_results[0].get("code", "")
                             actual_name = search_results[0].get("name", actual_name)
-                            st.sidebar.info(f"已自动识别: {actual_name} ({actual_code})")
-                    except Exception as e:
-                        st.sidebar.warning(f"无法自动识别股票代码，请手动输入")
+                            st.sidebar.info(f"已通过API自动识别: {actual_name} ({actual_code})")
+                    except:
+                        pass
+                # 如果仍然没有代码，提示用户但允许手动输入价格继续
 
-            # 如果没有填入成本价，获取实时价格
+            # 如果没有填入成本价，尝试获取实时价格
             if cost_price <= 0 and actual_code:
                 try:
                     quote = st.session_state.collector.get_stock_quote(actual_code)
                     cost_price = quote.get("current_price", 0)
                     # 如果名称为空，用API返回的名称
-                    if not actual_name:
+                    if not actual_name and quote.get("name"):
                         actual_name = quote.get("name", "")
                     if cost_price <= 0:
-                        st.sidebar.error(f"无法获取 {actual_code or actual_name} 的价格")
+                        st.sidebar.warning(f"无法自动获取价格，请手动输入成本价")
                 except Exception as e:
-                    st.sidebar.error(f"获取价格失败: {e}")
+                    st.sidebar.warning(f"无法获取实时价格，请手动输入")
 
             if cost_price > 0:
                 position = Position(
@@ -235,10 +257,12 @@ def render_sidebar():
                     quantity=quantity,
                     cost_price=cost_price,
                     current_price=cost_price,
-                    purchase_date=datetime.now().strftime("%Y-%m-%d")
+                    purchase_date=datetime.now().strftime("%Y-%m-%d"),
+                    currency=get_currency_for_code(actual_code or "")
                 )
                 db.add_position(position)
                 st.session_state.position_added = True
+                st.session_state.new_position_code = actual_code  # 保存新持仓代码用于只刷新该股票
                 st.sidebar.success(f"已添加 {actual_name or actual_code}")
     
     # 现金管理
@@ -334,9 +358,12 @@ def render_positions():
     if st.session_state.get("position_added"):
         # 清除标记
         st.session_state.pop("position_added", None)
-        # 刷新持仓行情数据
-        refresh_quotes()
-        # 不使用 st.rerun()，保持当前页面
+        # 获取新持仓代码
+        new_code = st.session_state.pop("new_position_code", None)
+        # 只刷新新添加的持仓，节约API调用
+        refresh_quotes(new_code)
+        # 刷新页面以显示新数据
+        st.rerun()
 
     # 刷新行情按钮
     col1, col2 = st.columns([1, 5])
@@ -394,15 +421,15 @@ def render_position_table(positions: List[Position], asset_type: str):
         # 股票/基金扩展指标
         if asset_type in ["stock", "fund"]:
             row.update({
-                "PE": int(pos.pe) if pos.pe else "-",
-                "PB": int(pos.pb) if pos.pb else "-",
-                "股息率": f"{pos.dividend_yield:.2f}%" if pos.dividend_yield else "-",
-                "成交量": f"{int(pos.volume):,}" if pos.volume else "-",
-                "换手率": f"{pos.turnover_rate:.2f}%" if pos.turnover_rate else "-",
-                "MA5": f"{pos.ma5:.2f}" if pos.ma5 else "-",
-                "MA30": f"{pos.ma30:.2f}" if pos.ma30 else "-",
-                "KDJ": f"K:{pos.kdj_k:.1f} D:{pos.kdj_d:.1f} J:{pos.kdj_j:.1f}" if pos.kdj_k else "-",
-                "RSI": f"{pos.rsi:.1f}" if pos.rsi else "-",
+                "PE": str(int(pos.pe)) if pos.pe else "",
+                "PB": str(int(pos.pb)) if pos.pb else "",
+                "股息率": f"{pos.dividend_yield:.2f}" if pos.dividend_yield else "",
+                "成交量": str(int(pos.volume)) if pos.volume else "",
+                "换手率": f"{pos.turnover_rate:.2f}" if pos.turnover_rate else "",
+                "MA5": f"{pos.ma5:.2f}" if pos.ma5 else "",
+                "MA30": f"{pos.ma30:.2f}" if pos.ma30 else "",
+                "KDJ": f"K:{pos.kdj_k:.1f} D:{pos.kdj_d:.1f} J:{pos.kdj_j:.1f}" if pos.kdj_k else "",
+                "RSI": f"{pos.rsi:.1f}" if pos.rsi else "",
             })
 
         # 债券扩展指标
@@ -456,29 +483,36 @@ def render_position_table(positions: List[Position], asset_type: str):
                 do_operation(selected_code, "sell", sell_qty, sell_price)
 
 
-def refresh_quotes():
-    """刷新行情数据和技术指标"""
+def refresh_quotes(code: str = None):
+    """
+    刷新行情数据和技术指标
+
+    Args:
+        code: 可选，只刷新指定股票代码。不传则刷新所有持仓。
+    """
     from collector import TechnicalIndicator
 
     try:
-        positions = db.get_all_positions()
+        if code:
+            # 只刷新指定股票
+            positions = [p for p in db.get_all_positions() if p.code == code]
+            if not positions:
+                print(f"未找到持仓: {code}")
+                return
+        else:
+            # 刷新所有持仓
+            positions = db.get_all_positions()
+
         if not positions:
             st.warning("暂无持仓需要刷新")
             return
 
         collector = st.session_state.collector
 
-        progress_bar = st.progress(0)
-        status_text = st.empty()
-        total = len(positions)
-
-        success_count = 0
-        error_count = 0
-
-        for i, pos in enumerate(positions):
+        # 单个持仓时不显示进度条
+        if len(positions) == 1:
+            pos = positions[0]
             try:
-                status_text.text(f"正在刷新 {pos.code} ({i+1}/{total})...")
-
                 if pos.asset_type == AssetType.STOCK:
                     quote = collector.get_stock_quote(pos.code)
                     if quote and quote.get("current_price", 0) > 0:
@@ -489,20 +523,18 @@ def refresh_quotes():
                         pos.volume = quote.get("volume")
                         pos.turnover_rate = quote.get("turnover_rate")
 
-                        # 计算技术指标
+                        # 技术指标
                         try:
                             indicators = TechnicalIndicator.get_indicators(pos.code)
                             pos.ma5 = indicators.get("ma5")
-                            pos.ma30 = indicators.get("ma10")  # 用10日均线代替30日
-                            pos.ma55 = indicators.get("ma20")  # 用20日均线代替55日
+                            pos.ma30 = indicators.get("ma10")
+                            pos.ma55 = indicators.get("ma20")
                             pos.rsi = indicators.get("rsi")
                             pos.kdj_k = indicators.get("kdj_k")
                             pos.kdj_d = indicators.get("kdj_d")
                             pos.kdj_j = indicators.get("kdj_j")
                         except Exception as e:
                             print(f"计算技术指标失败 {pos.code}: {e}")
-                    else:
-                        print(f"获取行情数据失败 {pos.code}")
 
                 elif pos.asset_type == AssetType.FUND:
                     quote = collector.get_fund_quote(pos.code)
@@ -510,20 +542,66 @@ def refresh_quotes():
                         pos.current_price = quote.get("current_price", pos.current_price)
 
                 db.update_position(pos)
-                success_count += 1
+                print(f"刷新成功: {pos.code}")
 
             except Exception as e:
                 print(f"刷新 {pos.code} 失败: {e}")
-                error_count += 1
 
-            progress_bar.progress((i + 1) / total)
+        else:
+            # 多个持仓时显示进度条
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+            total = len(positions)
 
-        status_text.empty()
+            success_count = 0
+            error_count = 0
 
-        if success_count > 0:
-            st.success(f"成功刷新 {success_count} 个持仓")
-        if error_count > 0:
-            st.warning(f"{error_count} 个持仓刷新失败")
+            for i, pos in enumerate(positions):
+                try:
+                    status_text.text(f"正在刷新 {pos.code} ({i+1}/{total})...")
+
+                    if pos.asset_type == AssetType.STOCK:
+                        quote = collector.get_stock_quote(pos.code)
+                        if quote and quote.get("current_price", 0) > 0:
+                            pos.current_price = quote.get("current_price", pos.current_price)
+                            pos.pe = quote.get("pe")
+                            pos.pb = quote.get("pb")
+                            pos.dividend_yield = quote.get("dividend_yield")
+                            pos.volume = quote.get("volume")
+                            pos.turnover_rate = quote.get("turnover_rate")
+
+                            try:
+                                indicators = TechnicalIndicator.get_indicators(pos.code)
+                                pos.ma5 = indicators.get("ma5")
+                                pos.ma30 = indicators.get("ma10")
+                                pos.ma55 = indicators.get("ma20")
+                                pos.rsi = indicators.get("rsi")
+                                pos.kdj_k = indicators.get("kdj_k")
+                                pos.kdj_d = indicators.get("kdj_d")
+                                pos.kdj_j = indicators.get("kdj_j")
+                            except Exception as e:
+                                print(f"计算技术指标失败 {pos.code}: {e}")
+
+                    elif pos.asset_type == AssetType.FUND:
+                        quote = collector.get_fund_quote(pos.code)
+                        if quote and quote.get("current_price", 0) > 0:
+                            pos.current_price = quote.get("current_price", pos.current_price)
+
+                    db.update_position(pos)
+                    success_count += 1
+
+                except Exception as e:
+                    print(f"刷新 {pos.code} 失败: {e}")
+                    error_count += 1
+
+                progress_bar.progress((i + 1) / total)
+
+            status_text.empty()
+
+            if success_count > 0:
+                st.success(f"成功刷新 {success_count} 个持仓")
+            if error_count > 0:
+                st.warning(f"{error_count} 个持仓刷新失败")
 
     except Exception as e:
         st.error(f"刷新行情失败: {str(e)}")
@@ -764,7 +842,8 @@ def render_upload():
                             dividend_yield=quote.get('dividend_yield'),
                             volume=quote.get('volume'),
                             turnover_rate=quote.get('turnover_rate'),
-                            purchase_date=datetime.now().strftime("%Y-%m-%d")
+                            purchase_date=datetime.now().strftime("%Y-%m-%d"),
+                            currency=get_currency_for_code(code)
                         )
                         db.add_position(position)
                         added += 1
@@ -801,7 +880,8 @@ def render_upload():
                                 quantity=float(row.get('quantity', 0)),
                                 cost_price=float(row.get('cost_price', 0)),
                                 current_price=float(row.get('cost_price', 0)),
-                                purchase_date=datetime.now().strftime("%Y-%m-%d")
+                                purchase_date=datetime.now().strftime("%Y-%m-%d"),
+                                currency=get_currency_for_code(str(row['code']))
                             )
                             db.add_position(position)
                             added += 1
@@ -851,7 +931,8 @@ def render_upload():
                         quantity=qty,
                         cost_price=cost,
                         current_price=cost,
-                        purchase_date=datetime.now().strftime("%Y-%m-%d")
+                        purchase_date=datetime.now().strftime("%Y-%m-%d"),
+                        currency=get_currency_for_code(code)
                     )
                     db.add_position(position)
                     st.success(f"已添加 {name or code}")
@@ -863,17 +944,18 @@ def render_upload():
 def main():
     """主程序"""
     init_session_state()
-    
+
     # 侧边栏
     render_sidebar()
-    
+
     # 页面导航
     page = st.radio(
         "导航",
         ["📊 仪表盘", "📋 持仓明细", "📝 操作日志", "📤 导入持仓"],
-        horizontal=True
+        horizontal=True,
+        key="nav_page"  # 保持页面导航状态
     )
-    
+
     if page == "📊 仪表盘":
         render_dashboard()
     elif page == "📋 持仓明细":

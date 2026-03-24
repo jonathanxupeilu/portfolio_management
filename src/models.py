@@ -46,20 +46,30 @@ class Position:
     maturity_date: Optional[str] = None  # 到期日
     
     # 现金专用
-    currency: str = "CNY"  # 货币类型
-    
+    currency: str = "CNY"  # 货币类型 (CNY, HKD, USD)
+
     created_at: str = ""
     updated_at: str = ""
-    
+
     def __post_init__(self):
         if not self.created_at:
             self.created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if not self.updated_at:
             self.updated_at = self.created_at
-    
+
     @property
     def market_value(self) -> float:
-        """市值"""
+        """市值（考虑汇率）"""
+        # 延迟导入避免循环依赖
+        try:
+            from collector import get_hkd_cny_rate
+            # 如果是港股，转换为人民币
+            if self.currency == "HKD":
+                rate = get_hkd_cny_rate()
+                return self.quantity * self.current_price * rate
+        except ImportError:
+            pass
+        # 人民币或其他货币直接返回
         return self.quantity * self.current_price
     
     @property

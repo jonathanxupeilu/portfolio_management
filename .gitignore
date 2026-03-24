@@ -41,3 +41,6 @@ Thumbs.db
 # 环境变量
 .env
 .env.local
+
+# 配置文件 (包含敏感API密钥)
+src/config.py

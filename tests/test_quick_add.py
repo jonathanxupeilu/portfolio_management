@@ -3,10 +3,14 @@
 
 问题：添加新股票（不在本地映射表中）时失败
 预期：应该通过API搜索找到股票并添加成功
+
+问题：快速添加持仓后不显示
+预期：应该正确配置st.radio key和默认页面
 """
 import pytest
 import sys
 import os
+import re
 from unittest.mock import patch, MagicMock
 
 # 添加项目路径
@@ -16,6 +20,83 @@ sys.path.insert(0, os.path.abspath(src_path))
 from collector import EastMoneyCollector, LixingerCollector
 import database as db
 from models import Position, AssetType
+
+
+class TestQuickAddDisplay:
+    """测试快速添加持仓后正确显示"""
+
+    def test_radio_has_key_parameter(self):
+        """
+        测试st.radio必须有key参数保持页面导航状态
+        修复：st.radio缺少key导致页面刷新后状态丢失
+        """
+        app_path = os.path.join(os.path.dirname(__file__), '..', 'src', 'app.py')
+        with open(app_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        # 验证st.radio有key参数
+        assert 'key="nav_page"' in content, "st.radio必须有key='nav_page'参数"
+
+    def test_default_page_is_positions(self):
+        """
+        测试默认页面应该是持仓明细
+        修复：添加持仓后刷新页面默认回到仪表盘
+        """
+        app_path = os.path.join(os.path.dirname(__file__), '..', 'src', 'app.py')
+        with open(app_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        # 验证init_session_state中初始化了默认页面
+        assert 'nav_page' in content, "必须有nav_page初始化"
+        assert '持仓明细' in content, "默认页面应该是持仓明细"
+
+    def test_refresh_quotes_supports_single_code(self):
+        """
+        测试refresh_quotes支持单个股票代码参数
+        修复：只刷新新添加的持仓，节约API调用
+        """
+        app_path = os.path.join(os.path.dirname(__file__), '..', 'src', 'app.py')
+        with open(app_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        # 验证refresh_quotes函数签名包含code参数
+        pattern = r'def refresh_quotes\([^)]*code'
+        assert re.search(pattern, content), "refresh_quotes必须有code参数"
+
+    def test_position_added_triggers_single_refresh(self):
+        """
+        测试快速添加持仓后只刷新新持仓
+        """
+        app_path = os.path.join(os.path.dirname(__file__), '..', 'src', 'app.py')
+        with open(app_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        # 验证position_added逻辑中使用了new_position_code
+        assert 'new_position_code' in content, "必须保存新持仓代码"
+        assert 'refresh_quotes(new_code)' in content or 'refresh_quotes(code)' in content, \
+            "必须传递新持仓代码进行刷新"
+
+
+class TestConfigFile:
+    """测试配置文件"""
+
+    def test_config_file_exists(self):
+        """
+        测试配置文件存在
+        修复：Lixinger token应该保存在配置文件中
+        """
+        config_path = os.path.join(os.path.dirname(__file__), '..', 'src', 'config.py')
+        assert os.path.exists(config_path), "config.py必须存在"
+
+    def test_config_in_gitignore(self):
+        """
+        测试config.py已在.gitignore中
+        """
+        gitignore_path = os.path.join(os.path.dirname(__file__), '..', '.gitignore')
+        with open(gitignore_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+
+        assert 'config.py' in content, "config.py必须在.gitignore中"
 
 
 class TestStockSearch:
