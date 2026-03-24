@@ -91,17 +91,35 @@ st.set_page_config(
     layout="wide"
 )
 
-# 样式
+# 冷色调主题 - 简约风格
 st.markdown("""
 <style>
-    .metric-card {
-        background-color: #f0f2f6;
-        border-radius: 10px;
-        padding: 20px;
-        margin: 10px 0;
+    :root {
+        --primary: #3b82f6;
+        --bg: #f8fafc;
+        --card-bg: #ffffff;
+        --text: #1e293b;
+        --text-light: #64748b;
+        --border: #e2e8f0;
     }
-    .profit { color: #ff4b4b; }
-    .loss { color: #4bff4b; }
+    .stApp { background-color: var(--bg); }
+    div[data-testid="stMetric"] {
+        background-color: var(--card-bg);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 16px 20px;
+    }
+    div[data-testid="stMetric"] label { color: var(--text-light); font-size: 13px; }
+    div[data-testid="stMetric"] div[data-testid="stMetricValue"] { color: var(--text); font-size: 22px; font-weight: 600; }
+    section[data-testid="stSidebar"] { background-color: var(--card-bg); border-right: 1px solid var(--border); }
+    .stButton > button { background-color: var(--primary); color: white; border: none; border-radius: 6px; }
+    .stDataFrame { border: 1px solid var(--border); border-radius: 8px; }
+    .stSuccess { background-color: #ecfdf5; color: #065f46; }
+    .stError { background-color: #fef2f2; color: #991b1b; }
+    .stWarning { background-color: #fffbeb; color: #92400e; }
+    .stInfo { background-color: #eff6ff; color: #1e40af; }
+    .profit { color: #10b981; }
+    .loss { color: #ef4444; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -110,7 +128,7 @@ def init_session_state():
     """初始化会话状态"""
     # 初始化页面导航状态
     if "nav_page" not in st.session_state:
-        st.session_state.nav_page = "📋 持仓明细"  # 默认显示持仓明细页面
+        st.session_state.nav_page = "持仓明细"  # 默认显示持仓明细页面
 
     if "collector" not in st.session_state:
         # 优先级: Lixinger > EastMoney > Yahoo Finance
@@ -283,7 +301,7 @@ def render_sidebar():
 
 def render_dashboard():
     """渲染仪表盘"""
-    st.title("📊 投资组合监控")
+    st.title("投资组合监控")
     
     # 获取汇总数据
     summary = db.get_portfolio_summary()
@@ -302,7 +320,7 @@ def render_dashboard():
         st.metric("基金市值", format_number(summary["funds"], "¥"))
     
     # 资产配置饼图
-    st.subheader("📈 资产配置")
+    st.subheader("资产配置")
     
     asset_data = {
         "类型": ["现金", "债券", "股票", "基金"],
@@ -315,13 +333,13 @@ def render_dashboard():
             values="金额",
             names="类型",
             title="资产配置比例",
-            color_discrete_sequence=px.colors.qualitative.Set3
+            color_discrete_sequence=['#60a5fa', '#34d399', '#818cf8', '#f472b6']
         )
         fig_pie.update_traces(textposition='inside', textinfo='percent+label')
         st.plotly_chart(fig_pie, use_container_width=True)
     
     # 收益曲线图
-    st.subheader("📉 收益走势")
+    st.subheader("收益走势")
     snapshots = db.get_snapshots(30)
     
     if snapshots:
@@ -344,7 +362,14 @@ def render_dashboard():
             title="总资产变化",
             markers=True
         )
-        fig_line.update_traces(line_color="#4bff4b", line_width=2)
+        fig_line.update_traces(line_color="#3b82f6", line_width=2)
+        fig_line.update_layout(
+            font=dict(family="sans-serif", size=12),
+            paper_bgcolor='rgba(0,0,0,0)',
+            plot_bgcolor='rgba(0,0,0,0)',
+            xaxis=dict(showgrid=False),
+            yaxis=dict(showgrid=True, gridcolor='#e2e8f0')
+        )
         st.plotly_chart(fig_line, use_container_width=True)
     else:
         st.info("暂无历史数据，请先添加持仓")
@@ -352,7 +377,7 @@ def render_dashboard():
 
 def render_positions():
     """渲染持仓列表"""
-    st.title("📋 持仓明细")
+    st.title("持仓明细")
 
     # 检测侧边栏是否添加了新持仓
     if st.session_state.get("position_added"):
@@ -380,7 +405,7 @@ def render_positions():
         return
     
     # 按类型分组显示
-    tabs = st.tabs(["📈 股票", "📊 基金", "📜 债券"])
+    tabs = st.tabs(["股票", "基金", "债券"])
     
     # 股票
     with tabs[0]:
@@ -698,7 +723,7 @@ def do_operation(code: str, operation: str, quantity: float, price: float):
 
 def render_operation_log():
     """渲染操作日志"""
-    st.title("📝 操作日志")
+    st.title("操作日志")
     
     logs = db.get_operation_logs(50)
     
@@ -788,7 +813,7 @@ def parse_ocr_result(text: str) -> list:
 
 def render_upload():
     """渲染截图上传"""
-    st.title("📤 导入持仓")
+    st.title("导入持仓")
 
     # 提供三种导入方式
     tab1, tab2, tab3 = st.tabs(["🔍 从东方财富获取", "📁 CSV导入", "➕ 手动添加"])
@@ -951,18 +976,18 @@ def main():
     # 页面导航
     page = st.radio(
         "导航",
-        ["📊 仪表盘", "📋 持仓明细", "📝 操作日志", "📤 导入持仓"],
+        ["仪表盘", "持仓明细", "操作日志", "导入持仓"],
         horizontal=True,
         key="nav_page"  # 保持页面导航状态
     )
 
-    if page == "📊 仪表盘":
+    if page == "仪表盘":
         render_dashboard()
-    elif page == "📋 持仓明细":
+    elif page == "持仓明细":
         render_positions()
-    elif page == "📝 操作日志":
+    elif page == "操作日志":
         render_operation_log()
-    elif page == "📤 导入持仓":
+    elif page == "导入持仓":
         render_upload()
 
 
