@@ -17,6 +17,16 @@ from models import Position, Cash, AssetType, OperationLog, DailySnapshot
 import database as db
 from collector import get_collector, EastMoneyCollector, LixingerCollector
 
+# 导入新组件
+from components import (
+    render_kpi_dashboard,
+    get_portfolio_metrics,
+    render_asset_sunburst,
+    render_industry_treemap,
+    render_returns_chart
+)
+from styles import get_custom_css, get_kpi_card_css, get_chart_container_css
+
 
 def is_hk_stock(code: str) -> bool:
     """判断是否为港股"""
@@ -300,79 +310,46 @@ def render_sidebar():
 # ==================== 主页 ====================
 
 def render_dashboard():
-    """渲染仪表盘"""
-    st.title("投资组合监控")
+    """渲染仪表盘 - Phase 1 & 2 优化版"""
+    st.title("📊 投资组合监控")
     
-    # 获取汇总数据
+    # 加载样式
+    st.markdown(get_custom_css(), unsafe_allow_html=True)
+    st.markdown(get_kpi_card_css(), unsafe_allow_html=True)
+    st.markdown(get_chart_container_css(), unsafe_allow_html=True)
+    
+    # 获取数据
     summary = db.get_portfolio_summary()
     positions = db.get_all_positions()
-    
-    # 顶部指标卡
-    col1, col2, col3, col4 = st.columns(4)
-    
-    with col1:
-        st.metric("总资产", format_number(summary["total"], "¥"))
-    with col2:
-        st.metric("现金", format_number(summary["cash"], "¥"))
-    with col3:
-        st.metric("股票市值", format_number(summary["stocks"], "¥"))
-    with col4:
-        st.metric("基金市值", format_number(summary["funds"], "¥"))
-    
-    # 资产配置饼图
-    st.subheader("资产配置")
-    
-    asset_data = {
-        "类型": ["现金", "债券", "股票", "基金"],
-        "金额": [summary["cash"], summary["bonds"], summary["stocks"], summary["funds"]]
-    }
-    
-    if sum(asset_data["金额"]) > 0:
-        fig_pie = px.pie(
-            asset_data,
-            values="金额",
-            names="类型",
-            title="资产配置比例",
-            color_discrete_sequence=['#60a5fa', '#34d399', '#818cf8', '#f472b6']
-        )
-        fig_pie.update_traces(textposition='inside', textinfo='percent+label')
-        st.plotly_chart(fig_pie, use_container_width=True)
-    
-    # 收益曲线图
-    st.subheader("收益走势")
     snapshots = db.get_snapshots(30)
     
-    if snapshots:
-        df_snapshots = pd.DataFrame([
-            {
-                "日期": s.date,
-                "总资产": s.total_value,
-                "现金": s.cash,
-                "股票": s.stocks,
-                "基金": s.funds
-            }
-            for s in snapshots
-        ])
-        df_snapshots = df_snapshots.sort_values("日期")
-        
-        fig_line = px.line(
-            df_snapshots,
-            x="日期",
-            y="总资产",
-            title="总资产变化",
-            markers=True
-        )
-        fig_line.update_traces(line_color="#3b82f6", line_width=2)
-        fig_line.update_layout(
-            font=dict(family="sans-serif", size=12),
-            paper_bgcolor='rgba(0,0,0,0)',
-            plot_bgcolor='rgba(0,0,0,0)',
-            xaxis=dict(showgrid=False),
-            yaxis=dict(showgrid=True, gridcolor='#e2e8f0')
-        )
-        st.plotly_chart(fig_line, use_container_width=True)
-    else:
-        st.info("暂无历史数据，请先添加持仓")
+    # 目标配置（可配置）
+    target_allocation = st.session_state.get('target_allocation', {
+        'stock': 60,
+        'fund': 30,
+        'bond': 10
+    })
+    
+    # Phase 1: KPI指标卡片
+    metrics = get_portfolio_metrics(positions, summary, snapshots)
+    metrics['positions'] = positions  # 传递持仓数据用于风险计算
+    render_kpi_dashboard(metrics, target_allocation)
+    
+    # Phase 2: 图表系统
+    st.markdown('<div class="charts-grid">', unsafe_allow_html=True)
+    
+    # 图表1: 资产配置旭日图
+    render_asset_sunburst(positions, target_allocation)
+    
+    # 图表2: 行业分布矩形树图
+    render_industry_treemap(positions)
+    
+    st.markdown('</div>', unsafe_allow_html=True)
+    
+    # 图表3: 收益走势图（全宽）
+    st.markdown('<div class="chart-fullwidth">', unsafe_allow_html=True)
+    render_returns_chart(snapshots, positions)
+    st.markdown('</div>', unsafe_allow_html=True)
 
 
 def render_positions():

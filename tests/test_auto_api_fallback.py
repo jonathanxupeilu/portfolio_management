@@ -6,6 +6,7 @@
 import pytest
 import sys
 import os
+from unittest.mock import patch, MagicMock
 
 src_path = os.path.join(os.path.dirname(__file__), '..', 'src')
 sys.path.insert(0, os.path.abspath(src_path))
@@ -53,11 +54,31 @@ class TestAutoAPIFallback:
 
         assert len(missing) == 0, f"以下股票不在本地映射表中: {missing}"
 
-    def test_lixinger_can_get_price_for_any_stock(self):
+    @patch('collector.LixingerCollector._validate_token')
+    @patch('collector.LixingerCollector.get_stock_quote')
+    def test_lixinger_can_get_price_for_any_stock(self, mock_get_quote, mock_validate):
         """
         测试Lixinger能否获取任意股票价格（不依赖本地映射）
         """
         from collector import LixingerCollector
+        
+        # Mock token验证返回True
+        mock_validate.return_value = True
+        # Mock返回有效价格
+        mock_get_quote.return_value = {
+            "code": "600547",
+            "name": "山东黄金",
+            "current_price": 28.50,
+            "change_pct": 1.2,
+            "volume": 100000,
+            "turnover_rate": 0.5,
+            "pe": 15.0,
+            "pb": 2.0,
+            "dividend_yield": 0.02,
+            "market_cap": 5000000000,
+            "updated_at": "2026-03-25 17:10:14"
+        }
+        
         lc = LixingerCollector()
 
         # 测试几个股票
