@@ -263,16 +263,13 @@ class EastMoneyCollector:
                     if api_name:
                         result["name"] = api_name
                     else:
-                        _fetch_stock_name(code)
                         result["name"] = _fetch_stock_name(stock)
             else:
                 # API 无数据，使用本地映射
-                _fetch_stock_name(code)
                 result["name"] = _fetch_stock_name(stock)
         except Exception as e:
             print(f"获取股票行情失败 {stock}: {e}")
             # API 失败时使用本地映射
-            _fetch_stock_name(code)
             result["name"] = _fetch_stock_name(stock)
 
         return result

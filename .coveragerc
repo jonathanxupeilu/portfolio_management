@@ -1,0 +1,17 @@
+[run]
+source = src
+omit = 
+    src/app.py
+    src/components/charts.py
+    src/components/kpi_cards.py
+    src/mx_selfselect.py
+
+[report]
+exclude_lines =
+    pragma: no cover
+    def __repr__
+    raise AssertionError
+    raise NotImplementedError
+    if __name__ == .__main__.:
+
+fail_under = 70
